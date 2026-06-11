@@ -10,6 +10,11 @@ locals {
 }
 
 # ============================================================
+# DATA SOURCES
+# ============================================================
+data "aws_caller_identity" "current" {}
+
+# ============================================================
 # DYNAMIC AMI (Latest Amazon Linux 2)
 # ============================================================
 data "aws_ami" "amazon_linux_2023" {
@@ -220,6 +225,12 @@ resource "aws_security_group" "lambda" {
     protocol    = "tcp"
     cidr_blocks = ["0.0.0.0/0"]
   }
+  egress {
+    from_port   = 27017
+    to_port     = 27017
+    protocol    = "tcp"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
   tags = local.common_tags
 }
 
@@ -248,11 +259,19 @@ module "iam" {
         }
         "secrets-access" = {
           actions   = ["secretsmanager:GetSecretValue"]
-          resources = ["arn:aws:secretsmanager:ap-south-1:256603361470:secret:social-media/app-secrets-*"]
+          resources = ["arn:aws:secretsmanager:${var.aws_region}:${data.aws_caller_identity.current.account_id}:secret:social-media/app-secrets-*"]
         }
         "ssm-access" = {
           actions   = ["ssm:GetParameter", "ssm:GetParameters"]
-          resources = ["arn:aws:ssm:ap-south-1:256603361470:parameter/social-media/*"]
+          resources = ["arn:aws:ssm:${var.aws_region}:${data.aws_caller_identity.current.account_id}:parameter/social-media/*"]
+        }
+        "dynamodb-access" = {
+          actions   = ["dynamodb:GetItem"]
+          resources = [aws_dynamodb_table.app_metadata.arn]
+        }
+        "s3-upload" = {
+          actions   = ["s3:PutObject", "s3:PutObjectAcl"]
+          resources = ["${aws_s3_bucket.images.arn}/*"]
         }
         "logs-access" = {
           actions   = ["logs:CreateLogGroup", "logs:CreateLogStream", "logs:PutLogEvents"]
@@ -428,6 +447,7 @@ resource "aws_instance" "backend" {
     jwt_secret       = var.jwt_secret
     s3_images_bucket = aws_s3_bucket.images.id
     aws_region       = var.aws_region
+    dynamodb_table   = aws_dynamodb_table.app_metadata.name
   }))
 
   tags = merge(local.common_tags, { Name = "${var.project_name}-backend" })
@@ -501,9 +521,15 @@ resource "aws_apigatewayv2_integration" "upload" {
   payload_format_version = "2.0"
 }
 
-resource "aws_apigatewayv2_route" "upload" {
+resource "aws_apigatewayv2_route" "upload_post" {
   api_id    = aws_apigatewayv2_api.upload_api.id
   route_key = "POST /upload"
+  target    = "integrations/${aws_apigatewayv2_integration.upload.id}"
+}
+
+resource "aws_apigatewayv2_route" "upload_get" {
+  api_id    = aws_apigatewayv2_api.upload_api.id
+  route_key = "GET /upload"
   target    = "integrations/${aws_apigatewayv2_integration.upload.id}"
 }
 
@@ -614,7 +640,7 @@ resource "aws_cloudfront_distribution" "main" {
     compress               = true
     forwarded_values {
       query_string = true
-      headers      = ["Authorization", "Origin", "Host"]
+      headers      = ["Authorization", "Origin", "Host", "Content-Type"]
       cookies {
         forward = "all"
       }
@@ -661,6 +687,25 @@ resource "aws_cloudfront_distribution" "main" {
     default_ttl = 0
     max_ttl     = 0
   }
+
+  ordered_cache_behavior {
+    path_pattern           = "/trending*"
+    target_origin_id       = "ALB-Backend"
+    viewer_protocol_policy = "redirect-to-https"
+    allowed_methods        = ["DELETE", "GET", "HEAD", "OPTIONS", "PATCH", "POST", "PUT"]
+    cached_methods         = ["GET", "HEAD"]
+    compress               = true
+    forwarded_values {
+      query_string = true
+      headers      = ["Authorization", "Origin", "Host"]
+      cookies {
+        forward = "all"
+      }
+    }
+    min_ttl     = 0
+    default_ttl = 60
+    max_ttl     = 300
+  }
   custom_error_response {
     error_code         = 403
     response_code      = 200
@@ -705,6 +750,18 @@ resource "aws_ssm_parameter" "api_gateway_url" {
   name  = "/social-media/api-gateway-url"
   type  = "String"
   value = aws_apigatewayv2_api.upload_api.api_endpoint
+}
+
+resource "aws_ssm_parameter" "dynamodb_table" {
+  name  = "/social-media/dynamodb-table"
+  type  = "String"
+  value = aws_dynamodb_table.app_metadata.name
+}
+
+resource "aws_ssm_parameter" "mongodb_uri" {
+  name  = "/social-media/mongodb-uri"
+  type  = "SecureString"
+  value = var.mongodb_uri
 }
 
 
@@ -1001,8 +1058,13 @@ resource "aws_iam_role_policy" "lambda_trending" {
     Statement = [
       {
         Effect   = "Allow"
-        Action   = "dynamodb:PutItem"
+        Action   = ["dynamodb:PutItem", "dynamodb:GetItem"]
         Resource = aws_dynamodb_table.app_metadata.arn
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["ssm:GetParameter"]
+        Resource = "arn:aws:ssm:${var.aws_region}:${data.aws_caller_identity.current.account_id}:parameter/social-media/mongodb-uri"
       },
       {
         Effect   = "Allow"
@@ -1044,6 +1106,25 @@ resource "aws_lambda_function" "trending_calculator" {
     security_group_ids = [aws_security_group.lambda.id]
   }
 
+  tags = local.common_tags
+}
+
+# VPC Endpoints for Lambda to access AWS services without NAT
+resource "aws_vpc_endpoint" "ssm" {
+  vpc_id            = module.vpc.vpc_id
+  service_name      = "com.amazonaws.${var.aws_region}.ssm"
+  vpc_endpoint_type = "Interface"
+  subnet_ids        = [aws_subnet.private_app_az1.id]
+  security_group_ids = [aws_security_group.lambda.id]
+  private_dns_enabled = true
+  tags = local.common_tags
+}
+
+resource "aws_vpc_endpoint" "dynamodb" {
+  vpc_id            = module.vpc.vpc_id
+  service_name      = "com.amazonaws.${var.aws_region}.dynamodb"
+  vpc_endpoint_type = "Gateway"
+  route_table_ids   = [aws_route_table.private_app.id]
   tags = local.common_tags
 }
 

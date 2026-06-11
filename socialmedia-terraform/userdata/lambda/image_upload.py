@@ -1,9 +1,14 @@
-import boto3, json, base64, uuid, os
+import json
+import base64
+import uuid
+import os
 from datetime import datetime
+import boto3
 
 s3 = boto3.client('s3')
-BUCKET = os.environ.get('S3_BUCKET_NAME')
-
+BUCKET_NAME = os.environ.get('S3_BUCKET_NAME')
+MAX_SIZE = 5 * 1024 * 1024
+ALLOWED_EXTENSIONS = ['jpeg', 'jpg', 'png', 'gif', 'webp']
 
 def handler(event, context):
     try:
@@ -12,9 +17,10 @@ def handler(event, context):
             return cors_response(200, {})
 
         http_method = event.get('requestContext', {}).get('http', {}).get('method', '')
+        headers = event.get('headers', {}) or {}
 
         if http_method == 'POST':
-            return upload_image(event)
+            return upload_image(event, headers)
         elif http_method == 'GET':
             return get_image(event)
         else:
@@ -25,12 +31,15 @@ def handler(event, context):
         return cors_response(500, {'error': 'Internal server error'})
 
 
-def upload_image(event):
+def upload_image(event, headers):
     try:
-        # Get file from request body
+        # Get content type header (case-insensitive)
+        content_type = headers.get('Content-Type') or headers.get('content-type') or 'image/jpeg'
+        
+        # Handle multipart form data
         body = event.get('body', '')
         is_base64 = event.get('isBase64Encoded', False)
-
+        
         if is_base64:
             file_content = base64.b64decode(body)
         else:
@@ -40,12 +49,8 @@ def upload_image(event):
         if len(file_content) > MAX_SIZE:
             return cors_response(400, {'error': 'File too large. Max 5MB allowed'})
 
-        # Get content type from headers
-        headers = event.get('headers', {})
-        content_type = headers.get('content-type', 'image/jpeg')
-
-        # Get file extension
-        ext = content_type.split('/')[-1]
+        # Get file extension from content type
+        ext = content_type.split('/')[-1].split(';')[0]
         if ext not in ALLOWED_EXTENSIONS:
             return cors_response(400, {'error': f'File type not allowed. Allowed: {ALLOWED_EXTENSIONS}'})
 
@@ -53,11 +58,12 @@ def upload_image(event):
         file_name = f"uploads/{datetime.now().strftime('%Y/%m/%d')}/{uuid.uuid4()}.{ext}"
 
         # Upload to S3
-        s3_client.put_object(
+        s3.put_object(
             Bucket=BUCKET_NAME,
             Key=file_name,
             Body=file_content,
-            ContentType=content_type
+            ContentType=content_type,
+            ACL='public-read'
         )
 
         # Return S3 URL
@@ -76,15 +82,15 @@ def upload_image(event):
 
 def get_image(event):
     try:
-        # Get image key from path
-        path_params = event.get('pathParameters', {})
-        image_key = path_params.get('key', '')
+        # Get image key from query string or path
+        query_params = event.get('queryStringParameters', {}) or {}
+        image_key = query_params.get('key') or event.get('pathParameters', {}).get('key', '')
 
         if not image_key:
             return cors_response(400, {'error': 'Image key required'})
 
         # Generate presigned URL (valid for 1 hour)
-        presigned_url = s3_client.generate_presigned_url(
+        presigned_url = s3.generate_presigned_url(
             'get_object',
             Params={'Bucket': BUCKET_NAME, 'Key': image_key},
             ExpiresIn=3600
@@ -106,5 +112,6 @@ def cors_response(status_code, body):
             'Access-Control-Allow-Headers': 'Content-Type,Authorization',
             'Access-Control-Allow-Methods': 'GET,POST,OPTIONS'
         },
-        'body': json.dumps(body)
+        'body': json.dumps(body),
+        'isBase64Encoded': False
     }

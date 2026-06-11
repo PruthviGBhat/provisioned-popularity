@@ -93,6 +93,34 @@ export const like_dislike_Post = async (req, res) => {
 }
 
 
+// Get trending posts from DynamoDB
+export const getTrending = async (req, res) => {
+    try {
+        const tableName = process.env.DYNAMODB_TABLE;
+        if (!tableName) {
+            return res.status(500).json({ error: "DynamoDB table not configured" });
+        }
+        
+        const { DynamoDBDocumentClient, GetCommand } = await import("@aws-sdk/lib-dynamodb");
+        const { DynamoDBClient } = await import("@aws-sdk/client-dynamodb");
+        
+        const client = new DynamoDBClient({ region: process.env.AWS_REGION || "ap-south-1" });
+        const ddbClient = DynamoDBDocumentClient.from(client);
+        
+        const command = new GetCommand({
+            TableName: tableName,
+            Key: { meta_key: "trending_posts" }
+        });
+        
+        const response = await ddbClient.send(command);
+        const trending = response.Item ? JSON.parse(response.Item.data) : [];
+        res.status(200).json({ trending });
+    } catch (error) {
+        console.error("Error fetching trending posts:", error);
+        res.status(500).json({ error: "Failed to fetch trending posts" });
+    }
+}
+
 // Get timeline a Posts
 export const timeline = async (req, res) => {
     const userId = req.params.id;

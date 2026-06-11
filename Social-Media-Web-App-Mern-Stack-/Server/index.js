@@ -8,17 +8,11 @@ import UserRoute from './Routes/UserRoute.js';
 import PostRoute from './Routes/PostRoute.js';
 import UploadRoute from './Routes/UploadRoute.js';
 
-
-// Routes
 const app = express();
 
-
-// to serve images for public (public folder)
 app.use(express.static('public'));
 app.use('/images', express.static('images'));
 
-
-// MiddleWare
 app.use(bodyParser.json({ limit: "30mb", extended: true }));
 app.use(bodyParser.urlencoded({ limit: "30mb", extended: true }));
 app.use(cors());
@@ -33,10 +27,11 @@ mongoose.connect
         console.log('error')
     )
 
-
-// uses of routes
-
 app.use('/auth', AuthRoute);
 app.use('/user', UserRoute);
 app.use('/post', PostRoute);
 app.use('/upload', UploadRoute);
+
+app.get('/health', (req, res) => {
+  res.status(200).send('OK');
+});

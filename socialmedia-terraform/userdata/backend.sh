@@ -21,6 +21,7 @@ MONGO_DB=${mongodb_uri}
 JWT_KEY=${jwt_secret}
 S3_BUCKET_NAME=${s3_images_bucket}
 AWS_REGION=${aws_region}
+DYNAMODB_TABLE=${dynamodb_table}
 EOF
 
 pm2 start index.js --name "social-media-backend"

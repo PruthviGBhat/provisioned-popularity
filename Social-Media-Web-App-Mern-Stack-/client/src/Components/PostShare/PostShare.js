@@ -39,7 +39,7 @@ const PostShare = () => {
 
 
 
-    const handleSubmit = (e) => {
+    const handleSubmit = async (e) => {
         e.preventDefault();
 
         const newPost = {
@@ -53,12 +53,16 @@ const PostShare = () => {
             data.append("name", filename);
             data.append("file", image);
 
-            newPost.image = filename;
-
             try {
-                dispatch(uploadImage(data))
+                const result = await dispatch(uploadImage(data));
+                if (result && result.url) {
+                    newPost.image = result.url;
+                } else {
+                    newPost.image = filename;
+                }
             } catch (error) {
-                console.log(error)
+                console.log(error);
+                newPost.image = filename;
             }
         }
 

@@ -1,5 +1,5 @@
 import express from 'express';
-import { createPost, deletePost, getPost, like_dislike_Post, timeline, updatePost } from '../Controllers/PostController.js';
+import { createPost, deletePost, getPost, like_dislike_Post, timeline, updatePost, getTrending } from '../Controllers/PostController.js';
 
 const router = express.Router();
 
@@ -9,5 +9,6 @@ router.put('/:id', updatePost);
 router.delete('/:id', deletePost);
 router.put('/:id/like_dislike', like_dislike_Post);
 router.get('/:id/timeline', timeline);
+router.get('/trending', getTrending);
 
 export default router;
