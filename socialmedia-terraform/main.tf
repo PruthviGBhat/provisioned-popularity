@@ -366,21 +366,8 @@ resource "aws_s3_bucket_server_side_encryption_configuration" "images" {
   }
 }
 
-resource "aws_s3_bucket_policy" "images" {
-  bucket = aws_s3_bucket.images.id
-  policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [
-      {
-        Sid       = "PublicRead"
-        Effect    = "Allow"
-        Principal = "*"
-        Action    = "s3:GetObject"
-        Resource  = "${aws_s3_bucket.images.arn}/*"
-      }
-    ]
-  })
-}
+# Images are served via pre-signed URLs from Lambda; public policy not needed
+# due to account-level S3 Block Public Access restrictions
 
 # Keep the random suffix generator
 resource "random_id" "bucket_suffix" {
@@ -1063,11 +1050,6 @@ resource "aws_iam_role_policy" "lambda_trending" {
       },
       {
         Effect   = "Allow"
-        Action   = ["ssm:GetParameter"]
-        Resource = "arn:aws:ssm:${var.aws_region}:${data.aws_caller_identity.current.account_id}:parameter/social-media/mongodb-uri"
-      },
-      {
-        Effect   = "Allow"
         Action   = "logs:CreateLogGroup"
         Resource = "arn:aws:logs:*:*:*"
       },
@@ -1088,7 +1070,7 @@ resource "aws_lambda_function" "trending_calculator" {
   handler          = "trending_calculator.handler"
   runtime          = "python3.11"
   timeout          = 30
-  memory_size      = 128
+  memory_size      = 256
   filename         = data.archive_file.trending_calculator.output_path
   source_code_hash = data.archive_file.trending_calculator.output_base64sha256
   role             = aws_iam_role.lambda_trending.arn
@@ -1096,35 +1078,9 @@ resource "aws_lambda_function" "trending_calculator" {
   environment {
     variables = {
       DYNAMODB_TABLE = aws_dynamodb_table.app_metadata.name
-      # To connect to MongoDB Atlas, we pass the URI as an env variable.
-      # We'll set it after apply manually for security, or you can add a variable.
     }
   }
 
-  vpc_config {
-    subnet_ids         = [aws_subnet.private_app_az1.id]
-    security_group_ids = [aws_security_group.lambda.id]
-  }
-
-  tags = local.common_tags
-}
-
-# VPC Endpoints for Lambda to access AWS services without NAT
-resource "aws_vpc_endpoint" "ssm" {
-  vpc_id            = module.vpc.vpc_id
-  service_name      = "com.amazonaws.${var.aws_region}.ssm"
-  vpc_endpoint_type = "Interface"
-  subnet_ids        = [aws_subnet.private_app_az1.id]
-  security_group_ids = [aws_security_group.lambda.id]
-  private_dns_enabled = true
-  tags = local.common_tags
-}
-
-resource "aws_vpc_endpoint" "dynamodb" {
-  vpc_id            = module.vpc.vpc_id
-  service_name      = "com.amazonaws.${var.aws_region}.dynamodb"
-  vpc_endpoint_type = "Gateway"
-  route_table_ids   = [aws_route_table.private_app.id]
   tags = local.common_tags
 }
 
@@ -1200,10 +1156,7 @@ resource "aws_s3_bucket" "config_logs" {
   force_destroy = true
 }
 
-resource "aws_s3_bucket_acl" "config_logs" {
-  bucket = aws_s3_bucket.config_logs.id
-  acl    = "private"
-}
+# ACL not needed - bucket uses BucketOwnerEnforced (default)
 
 resource "aws_config_configuration_recorder_status" "main" {
   name       = aws_config_configuration_recorder.main.name
